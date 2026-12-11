@@ -95,6 +95,47 @@
 
 <div class="card">
   <div class="card-head">
+    <div><h3>Payments</h3><p class="hint">Receipts {{ c.name.split(' ')[0] }} sees on the Payments page of the app &middot; {{ payments|length }} on file &middot; {{ payments|sum(attribute='amount')|money }} paid</p></div>
+  </div>
+  {% if payments %}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Paid</th><th>Receipt</th><th>Period</th><th class="num">Amount</th><th></th></tr></thead>
+    <tbody>
+    {% for p in payments %}
+      <tr>
+        <td>{{ p.paid_on.strftime('%b %-d, %Y') }}</td>
+        <td><a href="{{ url_for('contractor.payment_pdf', payment_id=p.id) }}" target="_blank" rel="noopener">{{ p.receipt_ref }}</a></td>
+        <td>{{ p.period or '' }}</td>
+        <td class="num">{{ p.amount|money }}</td>
+        <td class="num">
+          <form method="POST" action="{{ url_for('admin.delete_payment', payment_id=p.id) }}" onsubmit="return confirm('Remove this receipt from the contractor\'s Payments page?');" style="display:inline;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn ghost small" type="submit">Remove</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+    <div class="empty">No receipts filed yet.</div>
+  {% endif %}
+  <form method="POST" enctype="multipart/form-data" action="{{ url_for('admin.add_payment', user_id=c.id) }}" style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; padding:14px 18px;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label style="margin:0;">Paid on<input type="date" name="paid_on" required></label>
+    <label style="margin:0;">Amount<input type="number" step="0.01" name="amount" required style="width:120px;"></label>
+    <label style="margin:0;">Receipt no.<input type="text" name="receipt_ref" placeholder="PAY-WE1206-NAME" required></label>
+    <label style="margin:0; flex:1; min-width:200px;">Period<input type="text" name="period" placeholder="Week ending December 6, 2026"></label>
+    <label style="margin:0;">Receipt PDF<input type="file" name="pdf" accept="application/pdf" required></label>
+    <button class="btn small" type="submit">Add receipt</button>
+  </form>
+  <p class="hint" style="padding:0 18px 14px;">Only add a receipt once the payment has gone out.</p>
+</div>
+
+<div class="card">
+  <div class="card-head">
     <div><h3>Every week on record</h3><p class="hint">{{ history|length }} packet{{ '' if history|length == 1 else 's' }} &middot; {{ hist_hours|hrs }} hours &middot; {{ hist_billed|money }} billed{% if hist_margin is not none %} &middot; {{ hist_margin|money }} margin{% endif %}{% if uncosted_history %} &middot; {{ uncosted_history }} without a pay rate{% endif %}</p></div>
   </div>
   {% if not history %}

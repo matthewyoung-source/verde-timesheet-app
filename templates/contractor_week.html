@@ -2,7 +2,7 @@
 {% set w = state %}
 {% block title %}Week of {{ w.monday.strftime('%b %-d') }} - Verde Solutions{% endblock %}
 {% block content %}
-<a class="back-link" href="{{ url_for('contractor.history') }}">&larr; Past weeks</a>
+<a class="back-link" href="{{ url_for('contractor.dashboard') }}">&larr; This week</a>
 <div class="top" style="margin-bottom:14px;">
   <div>
     <h1>{{ 'This week' if w.is_current else ('Last week' if w.is_last else 'Week of ' ~ w.monday.strftime('%b %-d')) }}</h1>
