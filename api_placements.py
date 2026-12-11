@@ -107,3 +107,42 @@ def create_placement():
         "assignment_id": assignment.id, "invite_sent": invite_sent,
         "assignment_url": f"{current_app.config['APP_BASE_URL']}/admin/contractors/{user.id}",
     }), 201
+
+
+@api_bp.route("/payments", methods=["POST"])
+@csrf.exempt
+def file_payment():
+    """File a payment receipt on a contractor's Payments page. Sent once the
+    payment has gone out. Same X-Api-Key as placements. Re-sending the same
+    receipt_ref replaces it rather than adding a duplicate.
+
+    JSON: {email, paid_on (YYYY-MM-DD), amount, receipt_ref, period, filename, pdf_base64}
+    """
+    import base64
+    from models import ContractorPayment
+    if not _authorised():
+        return jsonify({"error": "unauthorised"}), 401
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    user = User.query.filter(db.func.lower(User.email) == email).first() if email else None
+    paid_on, amount = _date(data.get("paid_on")), _money(data.get("amount"))
+    ref = (data.get("receipt_ref") or "").strip()[:80]
+    try:
+        pdf = base64.b64decode(data.get("pdf_base64") or "", validate=True)
+    except Exception:
+        pdf = b""
+    if not user or user.role != "contractor":
+        return jsonify({"error": "no contractor with that email"}), 404
+    if not paid_on or amount is None or not ref or not pdf.startswith(b"%PDF"):
+        return jsonify({"error": "paid_on, amount, receipt_ref and a PDF are required"}), 400
+    p = ContractorPayment.query.filter_by(receipt_ref=ref).first()
+    created = p is None
+    if created:
+        p = ContractorPayment(receipt_ref=ref)
+    p.contractor_id, p.paid_on, p.amount = user.id, paid_on, amount
+    p.period = (data.get("period") or "").strip()[:200] or None
+    p.pdf_filename = (data.get("filename") or f"{ref}.pdf")[:200]
+    p.pdf_data = pdf
+    db.session.add(p)
+    db.session.commit()
+    return jsonify({"ok": True, "id": p.id, "created": created, "contractor": user.name}), 201 if created else 200

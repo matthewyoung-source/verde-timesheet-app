@@ -10,7 +10,8 @@ from flask_login import login_required, current_user
 from sqlalchemy import func
 
 from extensions import db
-from models import User, Client, Assignment, WeeklyPacket, TimesheetEntry, Expense, WeekSubmission, JobRun
+from models import User, Client, Assignment, WeeklyPacket, TimesheetEntry, Expense, WeekSubmission, JobRun, ContractorPayment
+from werkzeug.utils import secure_filename
 from utils import week_bounds, business_today
 import billing
 import packets
@@ -283,7 +284,50 @@ def contractor_detail(user_id):
         week_cost=round(week_cost, 2), week_margin=week_margin, week_margin_pct=week_margin_pct, uncosted=uncosted,
         history=history, hist_hours=hist_hours, hist_billed=hist_billed, hist_cost=hist_cost,
         hist_margin=hist_margin, hist_margin_pct=hist_margin_pct, uncosted_history=len(history) - len(costed),
+        payments=ContractorPayment.query.filter_by(contractor_id=c.id)
+        .order_by(ContractorPayment.paid_on.desc(), ContractorPayment.id.desc()).all(),
     )
+
+
+@admin_bp.route("/contractors/<int:user_id>/payments", methods=["POST"])
+@login_required
+def add_payment(user_id):
+    """File a payment receipt PDF on the contractor's Payments page. Only do
+    this once the payment has actually gone out."""
+    _require_admin()
+    c = User.query.get_or_404(user_id)
+    f = request.files.get("pdf")
+    try:
+        paid_on = date.fromisoformat(request.form.get("paid_on", ""))
+        amount = round(float(request.form.get("amount", "")), 2)
+    except ValueError:
+        flash("Payment date and amount are required.", "error")
+        return redirect(url_for("admin.contractor_detail", user_id=c.id))
+    ref = (request.form.get("receipt_ref") or "").strip()[:80]
+    data = f.read() if f else b""
+    if not ref or not data.startswith(b"%PDF"):
+        flash("Attach the receipt PDF and give it its receipt number.", "error")
+        return redirect(url_for("admin.contractor_detail", user_id=c.id))
+    p = ContractorPayment.query.filter_by(receipt_ref=ref).first() or ContractorPayment(receipt_ref=ref)
+    p.contractor_id, p.paid_on, p.amount = c.id, paid_on, amount
+    p.period = (request.form.get("period") or "").strip()[:200] or None
+    p.pdf_filename, p.pdf_data = secure_filename(f.filename) or f"{ref}.pdf", data
+    db.session.add(p)
+    db.session.commit()
+    flash(f"Receipt {ref} added to {c.name}'s Payments page.", "success")
+    return redirect(url_for("admin.contractor_detail", user_id=c.id))
+
+
+@admin_bp.route("/payments/<int:payment_id>/delete", methods=["POST"])
+@login_required
+def delete_payment(payment_id):
+    _require_admin()
+    p = ContractorPayment.query.get_or_404(payment_id)
+    uid = p.contractor_id
+    db.session.delete(p)
+    db.session.commit()
+    flash("Receipt removed from the contractor's Payments page.", "success")
+    return redirect(url_for("admin.contractor_detail", user_id=uid))
 
 
 @admin_bp.route("/clients", methods=["GET", "POST"])

@@ -7,7 +7,9 @@ Editing rules (kept deliberately simple for the field):
     Sunday shift logged on Monday morning still lands in the right packet.
     If that week's packet already exists, saving rebuilds the PDF (and the
     Xero draft) so nothing drifts out of sync.
-  * Older weeks are read-only.
+  * Older weeks are not shown at all (Dec 2026). Contractors see this week,
+    last week until it is approved, and their payment receipts. Payments are
+    the record of what they were paid; the hours side stays with Verde.
 """
 
 import os
@@ -15,8 +17,9 @@ import uuid
 from datetime import datetime, date, timedelta
 
 from flask import (
-    Blueprint, render_template, redirect, url_for, request, flash, current_app, abort
+    Blueprint, render_template, redirect, url_for, request, flash, current_app, abort, send_file
 )
+import io
 from flask_login import login_required, current_user
 from werkzeug.utils import secure_filename
 from PIL import Image, ImageOps
@@ -28,7 +31,7 @@ except Exception:
     pass
 
 from extensions import db
-from models import Assignment, TimesheetEntry, Expense, WeeklyPacket, WeekSubmission
+from models import Assignment, TimesheetEntry, Expense, WeeklyPacket, WeekSubmission, ContractorPayment
 from ocr import extract_amount_from_receipt
 from utils import week_bounds, business_today
 import billing
@@ -248,6 +251,8 @@ def day(assignment_id, day_str):
     work_date = _parse_date(day_str)
     monday, _ = week_bounds(work_date)
     state = week_state(assignment, monday)
+    if not (state["editable"] or state["is_current"]):
+        return redirect(url_for("contractor.dashboard"))
     entry = state["entries"].get(work_date)
 
     if request.method == "POST":
@@ -437,6 +442,8 @@ def expenses(assignment_id):
 
     this_week = week_state(assignment, this_monday, today)
     last_week = week_state(assignment, this_monday - timedelta(days=7), today)
+    if not last_week["editable"]:
+        last_week["expenses"] = []  # approved and locked: no longer shown
     return render_template(
         "contractor_expenses.html", assignment=assignment, today=today,
         this_week=this_week, last_week=last_week,
@@ -500,43 +507,46 @@ def delete_expense(expense_id):
 
 
 # --------------------------------------------------------------------------
-# Past weeks
+# Payments (replaced "Past weeks", Dec 2026)
 # --------------------------------------------------------------------------
 
 @contractor_bp.route("/history")
 @login_required
 def history():
+    """Old "Past weeks" link: bookmarks and emails now land on Payments."""
+    return redirect(url_for("contractor.payments"))
+
+
+@contractor_bp.route("/payments")
+@login_required
+def payments():
     _require_contractor()
-    today = business_today()
-    this_monday, _ = week_bounds(today)
-    assignments = current_user.assignments.order_by(Assignment.active.desc(), Assignment.id).all()
+    rows = (ContractorPayment.query.filter_by(contractor_id=current_user.id)
+            .order_by(ContractorPayment.paid_on.desc(), ContractorPayment.id.desc()).all())
+    total = round(sum(float(p.amount or 0) for p in rows), 2)
+    return render_template("contractor_payments.html", rows=rows, total=total)
 
-    rows = []
-    for a in assignments:
-        start = a.start_date or this_monday
-        for i in range(HISTORY_WEEKS):
-            monday = this_monday - timedelta(days=7 * i)
-            if monday + timedelta(days=6) < start:
-                break
-            if a.end_date and monday > a.end_date:
-                continue
-            w = week_state(a, monday, today)
-            if i > 0 and not w["entries"] and not w["expenses"] and not w["packet"]:
-                continue  # skip empty historic weeks
-            rows.append(w)
-    rows.sort(key=lambda w: (w["monday"], w["assignment"].id), reverse=True)
 
-    total_hours = round(sum(w["hours"] for w in rows), 2)
-    return render_template("contractor_history.html", rows=rows, total_hours=total_hours, this_monday=this_monday)
+@contractor_bp.route("/payments/<int:payment_id>.pdf")
+@login_required
+def payment_pdf(payment_id):
+    p = ContractorPayment.query.get_or_404(payment_id)
+    if not current_user.is_admin() and p.contractor_id != current_user.id:
+        abort(403)
+    return send_file(io.BytesIO(p.pdf_data), mimetype="application/pdf",
+                     download_name=p.pdf_filename, as_attachment=False)
 
 
 @contractor_bp.route("/week/<int:assignment_id>/<monday_str>")
 @login_required
 def week(assignment_id, monday_str):
+    """Only last week, while it is still open, is reachable here."""
     _require_contractor()
     assignment = _own_assignment(assignment_id)
     monday = _parse_date(monday_str)
     if monday.weekday() != 0:
         monday, _ = week_bounds(monday)
     state = week_state(assignment, monday)
+    if state["is_current"] or not state["editable"]:
+        return redirect(url_for("contractor.dashboard"))
     return render_template("contractor_week.html", state=state, assignment=assignment)

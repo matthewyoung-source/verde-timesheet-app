@@ -282,3 +282,23 @@ class JobRun(db.Model):
     def latest_finished(job):
         return (JobRun.query.filter(JobRun.job == job, JobRun.ok.isnot(None))
                 .order_by(JobRun.started_at.desc()).first())
+
+
+class ContractorPayment(db.Model):
+    """A payment receipt Verde has sent a contractor, filed so the contractor
+    can see it on their Payments page. Only ever added once the payment has
+    actually been made. The PDF is stored in the database (receipts are a few
+    KB) so it survives redeploys and disk changes."""
+    __tablename__ = "contractor_payment"
+
+    id = db.Column(db.Integer, primary_key=True)
+    contractor_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    paid_on = db.Column(db.Date, nullable=False)
+    period = db.Column(db.String(200), nullable=True)       # e.g. "Week ending December 6, 2026"
+    amount = db.Column(db.Numeric(10, 2), nullable=False)    # amount paid (what the contractor received)
+    receipt_ref = db.Column(db.String(80), unique=True, nullable=False)  # e.g. PAY-WE1206-SHAWN
+    pdf_filename = db.Column(db.String(200), nullable=False)
+    pdf_data = db.Column(db.LargeBinary, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    contractor = db.relationship("User")
