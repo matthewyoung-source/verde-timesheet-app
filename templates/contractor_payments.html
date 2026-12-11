@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Payments - Verde Solutions{% endblock %}
+{% block content %}
+<div class="top">
+  <div>
+    <h1>Payments</h1>
+    <div class="sub">{% if rows %}{{ rows|length }} payment{{ '' if rows|length == 1 else 's' }} &middot; <b>{{ total|money }}</b> paid to you{% else %}Your payment receipts will show here{% endif %}</div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="row-list">
+    {% for p in rows %}
+      <a class="li" href="{{ url_for('contractor.payment_pdf', payment_id=p.id) }}" target="_blank" rel="noopener">
+        <div class="li-ic">{{ p.paid_on.strftime('%-d') }}</div>
+        <div class="li-body">
+          <div class="li-title">Paid {{ p.paid_on.strftime('%b %-d, %Y') }}</div>
+          <div class="li-sub">{{ p.period or 'Payment receipt' }}</div>
+        </div>
+        <div class="li-right"><b>{{ p.amount|money }}</b><small>Receipt PDF</small></div>
+        <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+      </a>
+    {% else %}
+      <div class="empty">No payments yet. Each time you are paid, your receipt is added here.</div>
+    {% endfor %}
+  </div>
+</div>
+<p class="note">Tap a payment to open its receipt. Each receipt shows what was paid and your total paid to date. Questions about a payment go to your contact at Verde.</p>
+{% endblock %}
