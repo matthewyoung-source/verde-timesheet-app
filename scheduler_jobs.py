@@ -28,7 +28,7 @@ def run_weekly_packet_job(app, week_of=None):
             label = f"{assignment.contractor.name} / {assignment.client.name}"
             try:
                 entries, expenses = packets.week_rows(assignment, monday, sunday)
-                if not entries and not expenses:
+                if not entries and not expenses and not packets.week_lines(assignment, monday, sunday):
                     skipped += 1
                     continue
 

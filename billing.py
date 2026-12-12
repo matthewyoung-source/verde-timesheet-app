@@ -53,14 +53,22 @@ def week_days(week_start):
     return [week_start + timedelta(days=i) for i in range(7)]
 
 
-def compute_week(assignment, entries, expenses, per_diem_days=None):
+def compute_week(assignment, entries, expenses, per_diem_days=None, billing_lines=None):
     """Returns a dict with everything the PDF and the invoice need.
 
     entries:  TimesheetEntry-like objects (work_date, hours, start_time, end_time)
     expenses: Expense-like objects (expense_date, amount, description, category)
     per_diem_days: override for this week (admin edit); defaults to the assignment's.
+    billing_lines: admin-only BillingLine rows (mobilisation, demobilisation,
+        retained hours). Billed exactly like logged hours; paid to the
+        contractor only where pay_contractor is set.
     """
-    total_hours = round(sum(float(e.hours or 0) for e in entries), 2)
+    billing_lines = list(billing_lines or [])
+    logged_hours = round(sum(float(e.hours or 0) for e in entries), 2)
+    line_hours = round(sum(float(l.hours or 0) for l in billing_lines), 2)
+    unpaid_line_hours = round(sum(float(l.hours or 0) for l in billing_lines
+                                  if not getattr(l, "pay_contractor", False)), 2)
+    total_hours = round(logged_hours + line_hours, 2)
     regular_hours = min(total_hours, REGULAR_HOURS_CAP)
     overtime_hours = round(max(total_hours - REGULAR_HOURS_CAP, 0), 2)
 
@@ -134,9 +142,14 @@ def compute_week(assignment, entries, expenses, per_diem_days=None):
     overtime_pay_rate = assignment.effective_overtime_pay_rate() if hasattr(assignment, "effective_overtime_pay_rate") else None
     per_diem_contractor_total = round(per_diem_contractor_rate * per_diem_days, 2)
     per_diem_bill_total = round(per_diem_bill_rate * per_diem_days, 2)
+    # Hours the contractor is actually paid for: everything billed, less any
+    # admin billing lines marked as not paid to them.
+    paid_hours = round(total_hours - unpaid_line_hours, 2)
+    paid_regular_hours = min(paid_hours, REGULAR_HOURS_CAP)
+    paid_overtime_hours = round(max(paid_hours - REGULAR_HOURS_CAP, 0), 2)
     if pay_rate is not None:
-        pay_regular = round(regular_hours * pay_rate, 2)
-        pay_overtime = round(overtime_hours * (overtime_pay_rate or 0), 2)
+        pay_regular = round(paid_regular_hours * pay_rate, 2)
+        pay_overtime = round(paid_overtime_hours * (overtime_pay_rate or 0), 2)
         contractor_cost = round(pay_regular + pay_overtime + per_diem_contractor_total + total_expenses, 2)
         margin = round(invoice_total - contractor_cost, 2)
         margin_pct = round(margin / invoice_total * 100, 1) if invoice_total else None
@@ -145,6 +158,11 @@ def compute_week(assignment, entries, expenses, per_diem_days=None):
 
     return {
         "total_hours": total_hours,
+        "logged_hours": logged_hours,
+        "line_hours": line_hours,
+        "unpaid_line_hours": unpaid_line_hours,
+        "paid_regular_hours": paid_regular_hours,
+        "paid_overtime_hours": paid_overtime_hours,
         "regular_hours": regular_hours,
         "overtime_hours": overtime_hours,
         "billing_rate": billing_rate,

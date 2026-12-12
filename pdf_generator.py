@@ -191,12 +191,13 @@ def _totals_block(rows):
 
 
 def build_weekly_pdf(output_path, assignment, week_start, week_end,
-                     timesheet_entries, expenses, per_diem_days=None):
+                     timesheet_entries, expenses, per_diem_days=None, billing_lines=None):
     """timesheet_entries: TimesheetEntry-like (work_date, hours, start_time, end_time)
     expenses: objects with expense_date, amount, description, category, photo_path
     Returns the billing.compute_week() dict (totals, invoice lines)."""
 
-    figures = billing.compute_week(assignment, timesheet_entries, expenses, per_diem_days)
+    billing_lines = list(billing_lines or [])
+    figures = billing.compute_week(assignment, timesheet_entries, expenses, per_diem_days, billing_lines)
     contractor = assignment.contractor
     title = "TIMESHEET  &  EXPENSE REPORT"
 
@@ -241,16 +242,32 @@ def build_weekly_pdf(output_path, assignment, week_start, week_end,
     el.append(_section_heading("TIME WORKED"))
     by_date = {e.work_date: e for e in timesheet_entries}
     rows = [["Date", "Start Time", "End Time", "Total Hours", "Notes"]]
+    lines_by_date = {}
+    for line in billing_lines:
+        lines_by_date.setdefault(line.work_date, []).append(line)
     for day in billing.week_days(week_start):
         e = by_date.get(day)
-        note = (getattr(e, "notes", None) or "") if e else ""
-        rows.append([
-            day.strftime("%a  %m/%d/%Y"),
-            _fmt_time(e.start_time) if e else "",
-            _fmt_time(e.end_time) if e else "",
-            f"{float(e.hours):.2f}" if e else "",
-            Paragraph(escape(note), _note) if note else "",
-        ])
+        day_lines = lines_by_date.get(day, [])
+        # A day with only admin billing lines prints just those lines; a
+        # blank day with neither still prints its empty row as before.
+        if e or not day_lines:
+            note = (getattr(e, "notes", None) or "") if e else ""
+            rows.append([
+                day.strftime("%a  %m/%d/%Y"),
+                _fmt_time(e.start_time) if e else "",
+                _fmt_time(e.end_time) if e else "",
+                f"{float(e.hours):.2f}" if e else "",
+                Paragraph(escape(note), _note) if note else "",
+            ])
+        for line in day_lines:
+            note = line.kind + (f"  -  {line.note}" if line.note else "")
+            rows.append([
+                day.strftime("%a  %m/%d/%Y"),
+                "",
+                "",
+                f"{float(line.hours):.2f}",
+                Paragraph(escape(note), _note),
+            ])
     tt = Table(rows, colWidths=[1.55 * inch, 1.3 * inch, 1.3 * inch, 1.3 * inch, 1.65 * inch])
     tt.setStyle(_grid_style(len(rows), {0: "CENTER", 1: "CENTER", 2: "CENTER", 3: "CENTER"}))
     el += [tt, Spacer(1, 12)]

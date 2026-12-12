@@ -10,7 +10,7 @@ from flask_login import login_required, current_user
 from sqlalchemy import func
 
 from extensions import db
-from models import User, Client, Assignment, WeeklyPacket, TimesheetEntry, Expense, WeekSubmission, JobRun, ContractorPayment
+from models import User, Client, Assignment, WeeklyPacket, TimesheetEntry, Expense, WeekSubmission, JobRun, ContractorPayment, BillingLine
 from werkzeug.utils import secure_filename
 from utils import week_bounds, business_today
 import billing
@@ -106,6 +106,7 @@ def dashboard():
             a,
             a.timesheet_entries.filter(TimesheetEntry.work_date >= monday, TimesheetEntry.work_date <= sunday).all(),
             a.expenses.filter(Expense.expense_date >= monday, Expense.expense_date <= sunday).all(),
+            billing_lines=packets.week_lines(a, monday, sunday),
         )
         r["billed"] = fig["invoice_total"]
         r["margin"] = fig["margin"]
@@ -240,7 +241,7 @@ def contractor_detail(user_id):
         by_day = {}
         for e in entries:
             by_day[e.work_date] = by_day.get(e.work_date, 0.0) + float(e.hours or 0)
-        fig = billing.compute_week(a, entries, expenses)
+        fig = billing.compute_week(a, entries, expenses, billing_lines=packets.week_lines(a, monday, sunday))
         week_hours += fig["total_hours"]
         week_billed += fig["invoice_total"]
         if fig["contractor_cost"] is None:
@@ -499,6 +500,7 @@ def delete_contractor(user_id):
                     pass
             db.session.delete(packet)
         TimesheetEntry.query.filter(TimesheetEntry.assignment_id.in_(assignment_ids)).delete(synchronize_session=False)
+        BillingLine.query.filter(BillingLine.assignment_id.in_(assignment_ids)).delete(synchronize_session=False)
         WeekSubmission.query.filter(WeekSubmission.assignment_id.in_(assignment_ids)).delete(synchronize_session=False)
         for a in assignments:
             db.session.delete(a)
@@ -673,6 +675,8 @@ def packet_detail(packet_id):
             if category:
                 exp.category = category
 
+        _save_billing_lines(packet, request.form)
+
         per_diem_raw = request.form.get("per_diem_days", "").strip()
         per_diem_days = None
         if per_diem_raw != "":
@@ -700,10 +704,13 @@ def packet_detail(packet_id):
 
         return redirect(url_for("admin.packet_detail", packet_id=packet.id))
 
-    figures = billing.compute_week(assignment, entries, packet_expenses, packet.per_diem_days)
+    lines = packets.week_lines(assignment, packet.week_start, packet.week_end)
+    figures = billing.compute_week(assignment, entries, packet_expenses, packet.per_diem_days, billing_lines=lines)
 
     return render_template(
         "admin_packet_detail.html",
+        billing_lines=lines,
+        line_kinds=BillingLine.KINDS,
         packet=packet,
         assignment=assignment,
         entries=entries,
@@ -712,6 +719,47 @@ def packet_detail(packet_id):
         categories=list(billing.EXPENSE_CATEGORIES.keys()),
         week_days=billing.week_days(packet.week_start),
     )
+
+
+def _save_billing_lines(packet, form):
+    """Admin-only billing lines on the packet screen: edit or remove the ones
+    already on the week, and add one new line. Contractors never see these."""
+    assignment = packet.assignment
+    for line in packets.week_lines(assignment, packet.week_start, packet.week_end):
+        if form.get(f"bl_remove_{line.id}"):
+            db.session.delete(line)
+            continue
+        hours_raw = form.get(f"bl_hours_{line.id}", "").strip()
+        if hours_raw:
+            try:
+                hours = float(hours_raw)
+                if 0 < hours <= 24:
+                    line.hours = hours
+            except ValueError:
+                pass
+        kind = form.get(f"bl_kind_{line.id}", "").strip()
+        if kind in BillingLine.KINDS:
+            line.kind = kind
+        if f"bl_note_{line.id}" in form:
+            line.note = form.get(f"bl_note_{line.id}", "").strip()[:200] or None
+        line.pay_contractor = bool(form.get(f"bl_paid_{line.id}"))
+
+    hours_raw = form.get("bl_new_hours", "").strip()
+    kind = form.get("bl_new_kind", "").strip()
+    date_raw = form.get("bl_new_date", "").strip()
+    if hours_raw and kind in BillingLine.KINDS and date_raw:
+        try:
+            hours = float(hours_raw)
+            day = date.fromisoformat(date_raw)
+        except ValueError:
+            return
+        if 0 < hours <= 24 and packet.week_start <= day <= packet.week_end:
+            db.session.add(BillingLine(
+                assignment_id=assignment.id, work_date=day, kind=kind, hours=hours,
+                pay_contractor=bool(form.get("bl_new_paid")),
+                note=form.get("bl_new_note", "").strip()[:200] or None,
+            ))
+    db.session.flush()
 
 
 def _parse_time(raw):
@@ -771,7 +819,7 @@ def generate_packet_now(assignment_id):
         flash("This week's packet already exists -- open it to regenerate.", "error")
         return redirect(url_for("admin.packet_detail", packet_id=existing.id))
     entries, expenses = packets.week_rows(assignment, monday, sunday)
-    if not entries and not expenses:
+    if not entries and not expenses and not packets.week_lines(assignment, monday, sunday):
         flash("Nothing logged this week yet for that assignment.", "error")
         return redirect(url_for("admin.contractors"))
     packet = packets.create_packet(assignment, monday, sunday)
@@ -895,7 +943,8 @@ def _backfill_packet_money():
     ]
     for packet in todo:
         entries, expenses = packets.week_rows(packet.assignment, packet.week_start, packet.week_end)
-        fig = billing.compute_week(packet.assignment, entries, expenses, per_diem_days=packet.per_diem_days)
+        fig = billing.compute_week(packet.assignment, entries, expenses, per_diem_days=packet.per_diem_days,
+                                   billing_lines=packets.week_lines(packet.assignment, packet.week_start, packet.week_end))
         packet.invoice_total = fig["invoice_total"]
         packet.contractor_cost = fig["contractor_cost"]
     if todo:
@@ -930,7 +979,7 @@ def backup():
             out[col.name] = v
         return out
 
-    tables = [User, _Client, Assignment, TimesheetEntry, Expense, WeeklyPacket, WeekSubmission, _JobRun]
+    tables = [User, _Client, Assignment, TimesheetEntry, BillingLine, Expense, WeeklyPacket, WeekSubmission, _JobRun]
     payload = {"exported_at": _dt.utcnow().isoformat() + "Z", "tables": {}}
     for model in tables:
         rows = [plain(r) for r in model.query.all()]

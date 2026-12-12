@@ -11,7 +11,7 @@ from pypdf import PdfReader, PdfWriter
 from flask import current_app
 
 from extensions import db
-from models import TimesheetEntry, Expense, WeeklyPacket
+from models import TimesheetEntry, Expense, WeeklyPacket, BillingLine
 from pdf_generator import build_weekly_pdf
 import billing
 import xero_integration
@@ -40,6 +40,14 @@ def week_rows(assignment, week_start, week_end):
     return entries, expenses
 
 
+def week_lines(assignment, week_start, week_end):
+    """Admin-only billing lines (mobilisation, demob, retained hours) in the week."""
+    return BillingLine.query.filter(
+        BillingLine.assignment_id == assignment.id,
+        BillingLine.work_date >= week_start, BillingLine.work_date <= week_end,
+    ).order_by(BillingLine.work_date, BillingLine.id).all()
+
+
 def packet_filename(assignment, week_start):
     contractor = assignment.contractor.name.replace(" ", "_")
     client = assignment.client.name.replace(" ", "_")
@@ -58,6 +66,7 @@ def build_pdf(assignment, week_start, week_end, entries, expenses, filename, per
         timesheet_entries=entries,
         expenses=rows,
         per_diem_days=per_diem_days,
+        billing_lines=week_lines(assignment, week_start, week_end),
     )
 
 

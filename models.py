@@ -129,6 +129,7 @@ class Assignment(db.Model):
 
     timesheet_entries = db.relationship("TimesheetEntry", back_populates="assignment", lazy="dynamic")
     expenses = db.relationship("Expense", back_populates="assignment", lazy="dynamic")
+    billing_lines = db.relationship("BillingLine", back_populates="assignment", lazy="dynamic")
 
     def effective_overtime_pay_rate(self):
         if self.overtime_pay_rate is not None:
@@ -302,3 +303,26 @@ class ContractorPayment(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     contractor = db.relationship("User")
+
+
+class BillingLine(db.Model):
+    """Admin-only hours billed to the client that the contractor never sees:
+    mobilisation, demobilisation and retained (standby) hours. They count in
+    the week's hours on the client's timesheet PDF and Xero invoice exactly as
+    logged hours do (same 40-hour regular cap, same overtime), but they live
+    outside TimesheetEntry so no contractor page can show or edit them.
+    pay_contractor says whether the contractor is also paid for them, which
+    only changes the admin cost and margin figures."""
+
+    KINDS = ["Mobilisation", "Demobilisation", "Retained hours"]
+
+    id = db.Column(db.Integer, primary_key=True)
+    assignment_id = db.Column(db.Integer, db.ForeignKey("assignment.id"), nullable=False, index=True)
+    work_date = db.Column(db.Date, nullable=False)
+    kind = db.Column(db.String(40), nullable=False)
+    hours = db.Column(db.Numeric(5, 2), nullable=False)
+    pay_contractor = db.Column(db.Boolean, default=False, nullable=False)
+    note = db.Column(db.String(200), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    assignment = db.relationship("Assignment", back_populates="billing_lines")
